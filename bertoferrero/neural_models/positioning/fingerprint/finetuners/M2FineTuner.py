@@ -15,6 +15,7 @@
 from bertoferrero.neural_models.positioning.fingerprint.models import M2
 from sklearn.model_selection import train_test_split
 from .BaseFineTuner import BaseFineTuner
+import math
 import tensorflow as tf
 import autokeras as ak
 from bertoferrero.neural_models.positioning.fingerprint.trainingcommon import set_random_seed_value
@@ -138,7 +139,20 @@ class M2FineTuner(BaseFineTuner):
         )
 
     @staticmethod
-    def fine_tuning_noautoml(model_file: str, dataset_path: str, scaler_file: str, batch_size: int, random_seed: int = 42, disable_dropouts: bool = False):
+    def fine_tuning_noautoml(model_file: str, dataset_path: str, scaler_file: str, batch_size: int, random_seed: int = 42, disable_dropouts: bool = False, min_steps_per_epoch: int = None):
+        """
+        Fine-tuning sin AutoML.
+
+        Args:
+            min_steps_per_epoch (int, optional): Si es None (por defecto) se entrena con
+                model.fit estándar (una época = una pasada por X_train). Si es un entero K,
+                se usa un dataset repetido con shuffle y cada época ejecuta
+                max(ceil(len(X_train)/batch_size), K) pasos, útil con datasets pequeños.
+                Los pasos usados se exponen en history.steps_per_epoch_used.
+
+        Returns:
+            tuple: (model, score, history)
+        """
         training_loss = 'mse'
         training_metrics = ['mse', 'accuracy']
         training_learning_rate = 0.0001
@@ -174,7 +188,17 @@ class M2FineTuner(BaseFineTuner):
         callbacks = M2FineTuner.prepare_callbacks(training_learning_rate/100)
 
         # Entrenamos el modelo
-        history = model.fit(X_train, y_train, validation_data=(X_val, y_val), epochs=1000, batch_size=batch_size, callbacks=callbacks, verbose=2)
+        if min_steps_per_epoch is None:
+            history = model.fit(X_train, y_train, validation_data=(X_val, y_val), epochs=1000, batch_size=batch_size, callbacks=callbacks, verbose=2)
+            history.steps_per_epoch_used = math.ceil(len(X_train) / batch_size)
+        else:
+            steps = max(math.ceil(len(X_train) / batch_size), min_steps_per_epoch)
+            X_train_np = X_train.to_numpy() if hasattr(X_train, 'to_numpy') else X_train
+            y_train_np = y_train.to_numpy() if hasattr(y_train, 'to_numpy') else y_train
+            train_ds = tf.data.Dataset.from_tensor_slices((X_train_np, y_train_np)) \
+                .shuffle(len(X_train), seed=random_seed).repeat().batch(batch_size)
+            history = model.fit(train_ds, steps_per_epoch=steps, validation_data=(X_val, y_val), epochs=1000, callbacks=callbacks, verbose=2)
+            history.steps_per_epoch_used = steps
 
         # Evaluamos el modelo
         score = model.evaluate(X_val, y_val, verbose=0)
